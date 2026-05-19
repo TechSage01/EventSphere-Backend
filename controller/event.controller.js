@@ -1,0 +1,336 @@
+import nodemailer from 'nodemailer'
+import Event from '../model/event.model.js'
+import User from '../model/user.model.js'
+
+function buildEventPayload(body = {}) {
+  return {
+    title: body.title || body.name,
+    description: body.description || '',
+    startDate: body.startDate,
+    startTime: body.startTime,
+    endDate: body.endDate,
+    endTime: body.endTime,
+    location: body.location || '',
+    isPublic: body.isPublic ?? true,
+    ticketPrice: body.ticketPrice ?? 'Free',
+    requireApproval: body.requireApproval ?? false,
+    capacity: body.capacity ?? 'Unlimited',
+    theme: body.theme || 'minimal',
+    coverImage: body.coverImage || '',
+  }
+}
+
+function toClientEvent(event) {
+  return toClientEventWithHost(event, null)
+}
+
+function toClientEventWithHost(event, host) {
+  return {
+    id: event._id,
+    organizerId: event.organizerId,
+    title: event.title,
+    description: event.description,
+    startDate: event.startDate,
+    startTime: event.startTime,
+    endDate: event.endDate,
+    endTime: event.endTime,
+    location: event.location,
+    isPublic: event.isPublic,
+    ticketPrice: event.ticketPrice,
+    requireApproval: event.requireApproval,
+    capacity: event.capacity,
+    theme: event.theme,
+    coverImage: event.coverImage,
+    invitedGuests: Array.isArray(event.invitedGuests) ? event.invitedGuests.map(guest => ({
+      email: guest.email,
+      sentAt: guest.sentAt,
+    })) : [],
+    invitationsSent: Array.isArray(event.invitedGuests) ? event.invitedGuests.length : 0,
+    coHosts: Array.isArray(event.coHosts) ? event.coHosts.map(host => ({
+      name: host.name,
+      email: host.email,
+      role: host.role,
+      addedAt: host.addedAt,
+    })) : [],
+    rsvps: Array.isArray(event.rsvps) ? event.rsvps.map(rsvp => ({
+      name: rsvp.name,
+      email: rsvp.email,
+      note: rsvp.note,
+      createdAt: rsvp.createdAt,
+    })) : [],
+    rsvpCount: Array.isArray(event.rsvps) ? event.rsvps.length : 0,
+    hostName: host?.name || '',
+    hostEmail: host?.email || '',
+    createdAt: event.createdAt,
+    updatedAt: event.updatedAt,
+  }
+}
+
+async function getHostProfile(userId) {
+  return User.findById(userId).select('name email')
+}
+
+function getTransporter() {
+  return nodemailer.createTransport({
+    host: process.env.EMAIL_HOST,
+    port: Number(process.env.EMAIL_PORT),
+    secure: false,
+    auth: {
+      user: process.env.EMAIL_USER,
+      pass: process.env.EMAIL_PASS,
+    },
+  })
+}
+
+export async function createEvent(req, res) {
+  try {
+    const payload = buildEventPayload(req.body)
+
+    if (!payload.title || !payload.startDate || !payload.startTime || !payload.endDate || !payload.endTime) {
+      return res.status(400).json({ message: 'Event title and date/time fields are required' })
+    }
+
+    const event = await Event.create({
+      ...payload,
+      organizerId: req.user.userId,
+    })
+    const host = await getHostProfile(req.user.userId)
+
+    return res.status(201).json({ message: 'Event created successfully', event: toClientEventWithHost(event, host) })
+  } catch (error) {
+    console.error('Create event error:', error)
+    return res.status(500).json({ message: 'Failed to create event' })
+  }
+}
+
+export async function listEvents(req, res) {
+  try {
+    const host = await getHostProfile(req.user.userId)
+    const events = await Event.find({ organizerId: req.user.userId }).sort({ createdAt: -1 })
+    return res.json({ events: events.map(event => toClientEventWithHost(event, host)) })
+  } catch (error) {
+    console.error('List events error:', error)
+    return res.status(500).json({ message: 'Failed to load events' })
+  }
+}
+
+export async function getEvent(req, res) {
+  try {
+    const { eventId } = req.params
+    const event = await Event.findOne({ _id: eventId, organizerId: req.user.userId })
+
+    if (!event) {
+      return res.status(404).json({ message: 'Event not found' })
+    }
+
+    const host = await getHostProfile(req.user.userId)
+    return res.json({ event: toClientEventWithHost(event, host) })
+  } catch (error) {
+    console.error('Get event error:', error)
+    return res.status(500).json({ message: 'Failed to load event' })
+  }
+}
+
+export async function updateEventVisibility(req, res) {
+  try {
+    const { eventId } = req.params
+    const nextIsPublic = Boolean(req.body?.isPublic)
+
+    const event = await Event.findOneAndUpdate(
+      { _id: eventId, organizerId: req.user.userId },
+      { isPublic: nextIsPublic },
+      { new: true }
+    )
+
+    if (!event) {
+      return res.status(404).json({ message: 'Event not found' })
+    }
+
+    const host = await getHostProfile(req.user.userId)
+    return res.json({
+      message: 'Event visibility updated',
+      event: toClientEventWithHost(event, host),
+    })
+  } catch (error) {
+    console.error('Update visibility error:', error)
+    return res.status(500).json({ message: 'Failed to update visibility' })
+  }
+}
+
+export async function updateEvent(req, res) {
+  try {
+    const { eventId } = req.params
+    const allowed = {
+      title: req.body?.title,
+      description: req.body?.description,
+      startDate: req.body?.startDate,
+      startTime: req.body?.startTime,
+      endDate: req.body?.endDate,
+      endTime: req.body?.endTime,
+      location: req.body?.location,
+      coverImage: req.body?.coverImage,
+      isPublic: req.body?.isPublic,
+    }
+
+    Object.keys(allowed).forEach(key => allowed[key] === undefined && delete allowed[key])
+
+    const event = await Event.findOneAndUpdate(
+      { _id: eventId, organizerId: req.user.userId },
+      allowed,
+      { new: true }
+    )
+
+    if (!event) {
+      return res.status(404).json({ message: 'Event not found' })
+    }
+
+    const host = await getHostProfile(req.user.userId)
+    return res.json({ message: 'Event updated', event: toClientEventWithHost(event, host) })
+  } catch (error) {
+    console.error('Update event error:', error)
+    return res.status(500).json({ message: 'Failed to update event' })
+  }
+}
+
+export async function sendInvitations(req, res) {
+  try {
+    const { eventId } = req.params
+    const emails = Array.isArray(req.body?.emails)
+      ? req.body.emails
+      : String(req.body?.emails || '')
+          .split(/[\n,]/)
+          .map(value => value.trim())
+          .filter(Boolean)
+
+    const normalized = [...new Set(emails.map(email => email.toLowerCase()))]
+
+    if (normalized.length === 0) {
+      return res.status(400).json({ message: 'Please provide at least one guest email' })
+    }
+
+    const event = await Event.findOne({ _id: eventId, organizerId: req.user.userId })
+    if (!event) {
+      return res.status(404).json({ message: 'Event not found' })
+    }
+
+    const host = await getHostProfile(req.user.userId)
+    const transporter = getTransporter()
+    const invitationLink = `${process.env.PUBLIC_APP_URL || 'http://localhost:5174'}/public/events/${event._id}`
+
+    for (const email of normalized) {
+      await transporter.sendMail({
+        from: `"EventSphere" <${process.env.EMAIL_USER}>`,
+        to: email,
+        subject: `You're invited to ${event.title}`,
+        text: `${host?.name || 'The host'} invited you to ${event.title}. View it here: ${invitationLink}`,
+        html: `
+          <div style="font-family:Arial,sans-serif;background:#111118;color:#f0f0f5;padding:24px;border-radius:16px">
+            <h2 style="margin-top:0">You’re invited to ${event.title}</h2>
+            <p>${host?.name || 'The host'} (${host?.email || ''}) invited you to this event.</p>
+            <p><a href="${invitationLink}" style="color:#a78bfa">Open the event page</a></p>
+          </div>
+        `,
+      })
+    }
+
+    const invitedGuests = normalized.map(email => ({ email, sentAt: new Date() }))
+    event.invitedGuests.push(...invitedGuests)
+    await event.save()
+
+    return res.json({
+      message: 'Invitations sent',
+      event: toClientEventWithHost(event, host),
+    })
+  } catch (error) {
+    console.error('Send invitations error:', error)
+    return res.status(500).json({ message: 'Failed to send invitations' })
+  }
+}
+
+export async function getPublicEvent(req, res) {
+  try {
+    const { eventId } = req.params
+    const event = await Event.findById(eventId)
+
+    if (!event) {
+      return res.status(404).json({ message: 'Event not found' })
+    }
+
+    const host = await getHostProfile(event.organizerId)
+    return res.json({ event: toClientEventWithHost(event, host) })
+  } catch (error) {
+    console.error('Get public event error:', error)
+    return res.status(500).json({ message: 'Failed to load event' })
+  }
+}
+
+export async function submitRsvp(req, res) {
+  try {
+    const { eventId } = req.params
+    const name = String(req.body?.name || '').trim()
+    const email = String(req.body?.email || '').trim().toLowerCase()
+    const note = String(req.body?.note || '').trim()
+
+    if (!name || !email) {
+      return res.status(400).json({ message: 'Name and email are required' })
+    }
+
+    const event = await Event.findById(eventId)
+    if (!event) {
+      return res.status(404).json({ message: 'Event not found' })
+    }
+
+    const duplicate = event.rsvps.some(rsvp => rsvp.email.toLowerCase() === email)
+    if (duplicate) {
+      const host = await getHostProfile(event.organizerId)
+      return res.status(200).json({
+        message: 'You have already RSVP’d for this event',
+        event: toClientEventWithHost(event, host),
+      })
+    }
+
+    event.rsvps.push({ name, email, note })
+    await event.save()
+
+    const host = await getHostProfile(event.organizerId)
+    return res.status(201).json({
+      message: 'RSVP confirmed',
+      event: toClientEventWithHost(event, host),
+    })
+  } catch (error) {
+    console.error('Submit RSVP error:', error)
+    return res.status(500).json({ message: 'Failed to submit RSVP' })
+  }
+}
+
+export async function addHost(req, res) {
+  try {
+    const { eventId } = req.params
+    const name = String(req.body?.name || '').trim()
+    const email = String(req.body?.email || '').trim().toLowerCase()
+    const role = String(req.body?.role || 'Co-host').trim() || 'Co-host'
+
+    if (!name || !email) {
+      return res.status(400).json({ message: 'Host name and email are required' })
+    }
+
+    const event = await Event.findOne({ _id: eventId, organizerId: req.user.userId })
+    if (!event) {
+      return res.status(404).json({ message: 'Event not found' })
+    }
+
+    const duplicate = Array.isArray(event.coHosts) && event.coHosts.some(host => host.email.toLowerCase() === email)
+    if (duplicate) {
+      return res.status(400).json({ message: 'This host is already added' })
+    }
+
+    event.coHosts.push({ name, email, role, addedAt: new Date() })
+    await event.save()
+
+    const host = await getHostProfile(req.user.userId)
+    return res.json({ message: 'Host added', event: toClientEventWithHost(event, host) })
+  } catch (error) {
+    console.error('Add host error:', error)
+    return res.status(500).json({ message: 'Failed to add host' })
+  }
+}
