@@ -1,6 +1,8 @@
 import nodemailer from 'nodemailer'
 import Event from '../model/event.model.js'
 import User from '../model/user.model.js'
+import Ticket from '../model/ticket.model.js'
+import Award from '../model/award.model.js'
 
 function buildEventPayload(body = {}) {
   return {
@@ -64,6 +66,12 @@ function toClientEventWithHost(event, host) {
     createdAt: event.createdAt,
     updatedAt: event.updatedAt,
   }
+}
+
+function getVoteCount(award) {
+  return Array.isArray(award.votes)
+    ? award.votes.reduce((total, vote) => total + Math.max(1, Number(vote.quantity || 1)), 0)
+    : 0
 }
 
 async function getHostProfile(userId) {
@@ -300,6 +308,93 @@ export async function submitRsvp(req, res) {
   } catch (error) {
     console.error('Submit RSVP error:', error)
     return res.status(500).json({ message: 'Failed to submit RSVP' })
+  }
+}
+
+export async function getEventAdminStats(req, res) {
+  try {
+    const { eventId } = req.params
+    const event = await Event.findOne({ _id: eventId, organizerId: req.user.userId })
+    if (!event) {
+      return res.status(404).json({ message: 'Event not found' })
+    }
+
+    const [tickets, awards] = await Promise.all([
+      Ticket.find({ eventId }).sort({ createdAt: -1 }),
+      Award.find({ eventId }).sort({ createdAt: -1 }),
+    ])
+
+    const paidTickets = tickets.filter(ticket => ticket.status === 'confirmed' && Number(ticket.price || 0) > 0)
+    const freeTickets = tickets.filter(ticket => ticket.status === 'confirmed' && Number(ticket.price || 0) <= 0)
+    const scannedTickets = tickets.filter(ticket => ticket.status === 'checked-in')
+    const unscannedTickets = tickets.filter(ticket => ticket.status === 'confirmed')
+
+    return res.json({
+      event: toClientEventWithHost(event, await getHostProfile(event.organizerId)),
+      tickets: tickets.map(ticket => ({
+        id: ticket._id,
+        ticketId: ticket.ticketId,
+        attendeeName: ticket.attendeeName,
+        attendeeEmail: ticket.attendeeEmail,
+        ticketType: ticket.ticketType,
+        price: ticket.price,
+        status: ticket.status,
+        createdAt: ticket.createdAt,
+      })),
+      paidTickets: paidTickets.map(ticket => ({
+        id: ticket._id,
+        ticketId: ticket.ticketId,
+        attendeeName: ticket.attendeeName,
+        attendeeEmail: ticket.attendeeEmail,
+        ticketType: ticket.ticketType,
+        price: ticket.price,
+        createdAt: ticket.createdAt,
+      })),
+      paidCount: paidTickets.length,
+      freeCount: freeTickets.length,
+      scannedCount: scannedTickets.length,
+      unscannedCount: unscannedTickets.length,
+      scannedTickets: scannedTickets.map(ticket => ({
+        id: ticket._id,
+        ticketId: ticket.ticketId,
+        attendeeName: ticket.attendeeName,
+        attendeeEmail: ticket.attendeeEmail,
+        ticketType: ticket.ticketType,
+        price: ticket.price,
+        status: ticket.status,
+        checkedInAt: ticket.checkedInAt,
+        createdAt: ticket.createdAt,
+      })),
+      unscannedTickets: unscannedTickets.map(ticket => ({
+        id: ticket._id,
+        ticketId: ticket.ticketId,
+        attendeeName: ticket.attendeeName,
+        attendeeEmail: ticket.attendeeEmail,
+        ticketType: ticket.ticketType,
+        price: ticket.price,
+        status: ticket.status,
+        checkedInAt: ticket.checkedInAt,
+        createdAt: ticket.createdAt,
+      })),
+      awards: awards.map(award => ({
+        id: award._id,
+        title: award.title,
+        description: award.description,
+        voteCount: getVoteCount(award),
+        votes: Array.isArray(award.votes) ? award.votes.map(vote => ({
+          name: vote.name,
+          email: vote.email,
+          quantity: Math.max(1, Number(vote.quantity || 1)),
+          amount: Number(vote.amount || 0),
+          paymentReference: vote.paymentReference || '',
+          createdAt: vote.createdAt,
+        })) : [],
+        createdAt: award.createdAt,
+      })),
+    })
+  } catch (error) {
+    console.error('Get admin stats error:', error)
+    return res.status(500).json({ message: 'Failed to load admin stats' })
   }
 }
 

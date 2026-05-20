@@ -5,11 +5,12 @@ import connectDB from './config/db.js'
 import authRoutes from './routes/Auth.route.js'
 import eventRoutes from './routes/Event.route.js'
 import ticketRoutes from './routes/Ticket.route.js'
+import awardRoutes from './routes/Award.route.js'
 
 const app = express()
 
 app.use(cors())
-app.use(express.json())
+app.use(express.json({ limit: '10mb' }))
 
 // health check — hit this first in Thunder Client to confirm server is up
 app.get('/', (req, res) => res.json({ message: 'EventSphere API is running ✅' }))
@@ -18,6 +19,7 @@ app.get('/', (req, res) => res.json({ message: 'EventSphere API is running ✅' 
 app.use('/api/auth', authRoutes)
 app.use('/api/events', eventRoutes)
 app.use('/api/tickets', ticketRoutes)
+app.use('/api/awards', awardRoutes)
 
 // fallback — shows all registered routes if a path isn't found
 app.use((req, res) => {
